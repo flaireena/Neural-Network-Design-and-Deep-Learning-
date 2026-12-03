@@ -1,0 +1,20 @@
+name: cnn
+
+channels:
+  - pytorch
+  - conda-forge
+  - defaults
+
+dependencies:  
+  - python
+  - pip
+  - pytorch
+  - torchvision
+  - torchaudio
+  - numpy
+  - pillow
+  - matplotlib
+  - jupyter
+  - tqdm
+  - scikit-learn
+  - pandas
