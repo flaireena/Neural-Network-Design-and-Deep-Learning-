@@ -47,14 +47,15 @@
 \newcommand{\DiagRNN}{%
 \begin{tikzpicture}[node distance=1.6mm]
 \node[io] (in) {Caption\\(text)};
-\node[blk, fill=yellow!20, right=of in] (tok) {Lower-case\\split, index};
-\node[blk, fill=yellow!20, right=of tok] (pad) {Pad/trunc.\\$T{=}10$};
-\node[norm, right=of pad] (emb) {Embedding\\$113{\times}10$};
-\node[conv, right=of emb] (g1) {GRU\\128};
-\node[conv, right=of g1] (g2) {GRU\\128};
+\node[blk, fill=yellow!20, right=of in] (tok) {Tokenize\\to index};
+\node[blk, fill=yellow!20, right=of tok] (pad) {Pad\\$T{=}10$};
+\node[norm, below=3mm of in] (emb) {Embed\\$113{\times}10$};
+\node[conv, right=of emb] (g1) {GRU 128\\layer 1};
+\node[conv, right=of g1] (g2) {GRU 128\\layer 2};
 \node[fc, right=of g2] (fc) {Linear\\$h_T\!\to\!112$};
-\draw[arr] (in)--(tok); \draw[arr] (tok)--(pad); \draw[arr] (pad)--(emb); \draw[arr] (emb)--(g1);
-\draw[arr] (g1)-- node[above, font=\tiny]{drop} (g2); \draw[arr] (g2)--(fc);
+\draw[arr] (in)--(tok); \draw[arr] (tok)--(pad);
+\draw[arr] (pad.south) |- ++(0,-1.4mm) -| (emb.north);
+\draw[arr] (emb)--(g1); \draw[arr] (g1)--(g2); \draw[arr] (g2)--(fc);
 \end{tikzpicture}}
 
 \newcommand{\DiagFusion}{%
@@ -63,8 +64,25 @@
 \node[conv, right=of img] (cnn) {CNN};
 \node[io, below=2mm of img] (txt) {Caption};
 \node[conv, right=of txt] (rnn) {GRU};
-\node[fc, right=6mm of cnn, yshift=-3.6mm] (f) {$\alpha\log p_{\text{CNN}} + (1{-}\alpha)\log p_{\text{RNN}}$};
+\node[fc, right=6mm of cnn, yshift=-3.6mm] (f) {$0.5\,p_{\text{CNN}}\!+\!0.5\,p_{\text{RNN}}$};
 \node[io, right=of f] (y) {$\hat y$};
 \draw[arr] (img)--(cnn); \draw[arr] (txt)--(rnn);
 \draw[arr] (cnn.east)--(f); \draw[arr] (rnn.east)--(f); \draw[arr] (f)--(y);
+\end{tikzpicture}}
+
+\newcommand{\DiagAxel}{%
+\begin{tikzpicture}[node distance=1.6mm]
+\node[io] (in) {Input\\$1{\times}28{\times}28$\\(normalized)};
+\node[conv, right=of in] (a) {$2{\times}$CB 32};
+\node[pool, right=of a] (p1) {MaxPool\\$14{\times}14$};
+\node[conv, right=of p1] (b) {$2{\times}$CB 64};
+\node[pool, right=of b] (p2) {MaxPool\\$7{\times}7$};
+\node[conv, below=3mm of in] (c) {CB 128};
+\node[pool, right=of c] (gap) {GAP\\$1{\times}1{\times}128$};
+\node[fc, right=of gap] (dr) {Drop\\0.2};
+\node[fc, right=of dr] (f1) {FC 128\\ReLU};
+\node[io, right=of f1] (out) {FC\\10};
+\draw[arr] (in)--(a); \draw[arr] (a)--(p1); \draw[arr] (p1)--(b); \draw[arr] (b)--(p2);
+\draw[arr] (p2.south) |- ++(0,-1.4mm) -| (c.north);
+\draw[arr] (c)--(gap); \draw[arr] (gap)--(dr); \draw[arr] (dr)--(f1); \draw[arr] (f1)--(out);
 \end{tikzpicture}}

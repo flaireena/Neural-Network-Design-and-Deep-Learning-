@@ -1,0 +1,365 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{cite}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figures/}}
+\input{diagrams.tex}
+
+\newcommand{\nr}{\textemdash}
+\hyphenation{Fashion-MNIST}
+
+\begin{document}
+
+\title{Spatial and Sequential Deep Learning on Fashion-MNIST:\\
+Three Custom CNNs, a GRU Text Classifier and Late Fusion}
+
+\author{\IEEEauthorblockN{Juan Diego Rodr\'iguez Espinoza}
+\IEEEauthorblockA{A01667431}
+\and
+\IEEEauthorblockN{Emilio Estrada P\'erez}
+\IEEEauthorblockA{A01770665}
+\and
+\IEEEauthorblockN{Axel Yael Rodr\'iguez Romero}
+\IEEEauthorblockA{A01667521}}
+
+\maketitle
+
+\begin{abstract}
+We study Fashion-MNIST with two complementary model families: convolutional networks (CNNs) that read the $28{\times}28$ image, and a recurrent network (a 2-layer GRU) that reads a short text caption of the garment. Each team member designed and trained an individual CNN and compared it with a LeNet baseline; the team trained one GRU on synthetic captions and wrote a late-fusion notebook that averages the class probabilities of both modalities. The CNNs reach 89.4\,\%, 90.9\,\% and 91.8\,\% test accuracy (Axel, Emilio, Juan Diego), against 85.6--88.9\,\% for their LeNet baselines. The GRU, which never sees the class name, reaches 64.6\,\% (2 epochs). All CNNs fail mostly on the same pair of classes: \emph{Shirt} is recognised only 50--68\,\% of the time and is confused with T-shirt/top, Coat and Pullover. Caption statistics show that sleeve-length words separate exactly those classes, which motivates fusion. The fusion result recorded in the notebook (17.3\,\%) is, however, invalid because of a preprocessing mismatch that we document and explain; we therefore do not claim a measured fusion gain. All figures in this report are taken from the team's notebook outputs; no model was retrained to produce it.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Fashion-MNIST, convolutional neural network, GRU, batch normalization, bias--variance, late fusion
+\end{IEEEkeywords}
+
+%=====================================================================
+\section{Introduction}
+Fashion-MNIST~\cite{xiao2017} contains 70\,000 grayscale $28{\times}28$ images of ten clothing classes (60\,000 for training, 10\,000 for testing, exactly 1\,000 test images per class). It keeps the format of MNIST but is considerably harder: footwear and bags are easy, whereas the four upper-body classes (T-shirt/top, Pullover, Coat, Shirt) share almost the same silhouette at 28$\times$28 pixels.
+
+\textbf{Problem.} Build, train and compare deep models that classify the garment, and study where and why they fail.
+
+\textbf{Objectives.}
+\begin{enumerate}
+\item Design an individual CNN per member and compare it, under a documented protocol, with a LeNet-style baseline (spatial modelling).
+\item Train a recurrent model on text descriptors of the same images (sequential modelling).
+\item Analyse bias--variance behaviour, overfitting mitigation and the main failure mode (Shirt vs.\ T-shirt).
+\item Combine both modalities by late fusion and discuss whether text can resolve visual ambiguity.
+\end{enumerate}
+
+%=====================================================================
+\section{Data and Experimental Protocol}
+All models are evaluated on the same 10\,000-image official test set. The training set is split differently by each member (Table~\ref{tab:split}), so validation numbers are not strictly comparable across members, whereas test numbers are.
+
+\begin{table}[t]
+\caption{Data splits and preprocessing per notebook.}
+\label{tab:split}
+\centering\footnotesize
+\begin{tabular}{@{}lccl@{}}
+\toprule
+Notebook & Train/Val & Framework & Pre-processing\\
+\midrule
+Emilio & 54k/6k (random) & Keras & $/255$\\
+Juan Diego & 50k/10k (ordered) & PyTorch & raw 0--255; BatchNorm2d on input\\
+Axel & 48k/12k (random) & PyTorch & $/255$, then $(x{-}0.286)/0.353$\\
+GRU (team) & 50k/10k (ordered) & PyTorch & lower-case, word index, pad to 10\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Captions.} Two JSON files provide one caption per image (70\,000 captions, $\approx$6.5 words each): one that contains the class name and one that does not (e.g.\ ``very light gray piece with a low sole''). Only the second is a valid text modality; the first leaks the label (Section~\ref{sec:disc}). The vocabulary is built from the first 50\,000 captions: 112 distinct words, with index 0 reserved for padding.
+
+%=====================================================================
+\section{Methodology and Architectures}
+
+\subsection{Individual CNNs}
+Fig.~\ref{fig:cnns} shows the three designs; Tables~\ref{tab:emilio}--\ref{tab:axel} list their layers and parameters. Parameter counts for Emilio and Juan Diego come from the notebook summaries/\texttt{count\_parameters}; Axel's notebook does not print them, so they were computed from his layer definitions (and checked against the equivalent LeNet-5 count of Juan Diego's notebook, 61\,708 with one extra BatchNorm).
+
+\begin{figure*}[t]
+\centering
+\begin{minipage}{0.48\textwidth}\centering
+\DiagEmilio\\[1mm]\scriptsize (a) Emilio: widened, regularised LeNet
+\end{minipage}\hfill
+\begin{minipage}{0.48\textwidth}\centering
+\DiagJuanDiego\\[1mm]\scriptsize (b) Juan Diego: six-conv VGG-style network
+\end{minipage}\\[3mm]
+\begin{minipage}{0.48\textwidth}\centering
+\DiagAxel\\[1mm]\scriptsize (c) Axel: ConvBlock (CB = Conv$3{\times}3$--BN--ReLU) network with global pooling
+\end{minipage}\hfill
+\begin{minipage}{0.48\textwidth}\centering
+\DiagRNN\\[1mm]\scriptsize (d) Team GRU text classifier
+\end{minipage}
+\caption{Block diagrams of the individual CNNs and of the team's recurrent model.}
+\label{fig:cnns}
+\end{figure*}
+
+\begin{table}[t]
+\caption{Emilio's custom CNN (Keras). 184\,970 parameters (184\,778 trainable).}
+\label{tab:emilio}
+\centering\footnotesize
+\begin{tabular}{@{}llrr@{}}
+\toprule
+Layer & Output & Params\\
+\midrule
+Conv $5{\times}5$, 32 & $24{\times}24{\times}32$ & 832\\
+BatchNorm + ReLU & $24{\times}24{\times}32$ & 128\\
+MaxPool $2{\times}2$ & $12{\times}12{\times}32$ & 0\\
+Conv $5{\times}5$, 64 & $8{\times}8{\times}64$ & 51\,264\\
+BatchNorm + ReLU & $8{\times}8{\times}64$ & 256\\
+MaxPool $2{\times}2$ & $4{\times}4{\times}64$ & 0\\
+Flatten $\to$ Dense 128 (ReLU, L2 $10^{-4}$) & 128 & 131\,200\\
+Dropout 0.5 & 128 & 0\\
+Dense 10 (softmax) & 10 & 1\,290\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\caption{Juan Diego's custom CNN (PyTorch). 355\,692 parameters. Conv layers use $3{\times}3$ kernels, ``same'' padding.}
+\label{tab:juan}
+\centering\footnotesize
+\begin{tabular}{@{}llrr@{}}
+\toprule
+Layer & Output & Params\\
+\midrule
+BatchNorm2d(1) & $1{\times}28{\times}28$ & 2\\
+Conv 32 + ReLU, MaxPool & $32{\times}14{\times}14$ & 320\\
+Conv 64 + ReLU & $64{\times}14{\times}14$ & 18\,496\\
+Conv 64 + ReLU, MaxPool & $64{\times}7{\times}7$ & 36\,928\\
+Conv 128 + ReLU & $128{\times}7{\times}7$ & 73\,856\\
+Conv 128 + ReLU, MaxPool & $128{\times}3{\times}3$ & 147\,584\\
+Flatten, BatchNorm1d(1152) & 1152 & 2\,304\\
+Linear 64, ReLU, Dropout 0.5 & 64 & 73\,792\\
+Linear 32, ReLU, Dropout 0.5 & 32 & 2\,080\\
+Linear 10 & 10 & 330\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\caption{Axel's custom CNN (PyTorch). 156\,970 trainable parameters (computed).}
+\label{tab:axel}
+\centering\footnotesize
+\begin{tabular}{@{}llrr@{}}
+\toprule
+Layer & Output & Params\\
+\midrule
+CB 32 & $32{\times}28{\times}28$ & 352\\
+CB 32, MaxPool & $32{\times}14{\times}14$ & 9\,280\\
+CB 64 & $64{\times}14{\times}14$ & 18\,560\\
+CB 64, MaxPool & $64{\times}7{\times}7$ & 36\,992\\
+CB 128 & $128{\times}7{\times}7$ & 73\,984\\
+AdaptiveAvgPool $1{\times}1$, Flatten & 128 & 0\\
+Dropout 0.2, Linear 128, ReLU & 128 & 16\,512\\
+Linear 10 & 10 & 1\,290\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Baselines.} Emilio's baseline is the LeNet-style network~\cite{lecun1998} from class (Conv $5{\times}5$/10, pool, Conv $5{\times}5$/20, pool, Dense 10; 8\,490 parameters). Juan Diego and Axel use the classic LeNet-5 (tanh, average pooling, 61\,708 and 61\,706 parameters; Juan Diego's has an input BatchNorm).
+
+\subsection{Recurrent model}
+Captions are lower-cased, split on spaces, mapped to word indices and padded/truncated to 10 tokens. The network is an \texttt{Embedding}(113, 10) followed by a 2-layer GRU~\cite{cho2014} with 128 hidden units (inter-layer dropout 0.1) and a linear layer on the last hidden state of the top layer (168\,410 parameters, computed). The linear head has 112 outputs (the vocabulary size) instead of 10; only the first ten logits correspond to classes, which is the slice used in the fusion notebook. This is harmless for training but wastes 12 output units and lets the argmax fall outside the 10 classes.
+
+\subsection{Losses, optimizers and hyper-parameters}
+All models minimise multi-class cross-entropy with Adam~\cite{kingma2015} (AdamW for Axel), $\mathcal{L}=-\frac1N\sum_i\log p_\theta(y_i\mid x_i)$, with a softmax output. Table~\ref{tab:hp} gives the configurations.
+
+\begin{table}[t]
+\caption{Optimizer and training configuration.}
+\label{tab:hp}
+\centering\footnotesize
+\begin{tabular}{@{}lccccl@{}}
+\toprule
+Model & Optimizer & LR & Batch & Epochs & Regularisation\\
+\midrule
+Emilio (both) & Adam & $10^{-3}$ & 128 & $\le$30, ES(5) & BN, L2, Drop\\
+Juan Diego (both) & Adam & $10^{-3}$ & 128 & 9 & BN, Drop 0.5\\
+Axel (both) & AdamW & $10^{-3}$ & 64 & 2\textsuperscript{a} & BN, WD, Drop\\
+GRU & Adam & $10^{-3}$ & 128 & 30/2\textsuperscript{b} & Drop 0.1\\
+\bottomrule
+\multicolumn{6}{@{}p{0.95\columnwidth}@{}}{\scriptsize ES = early stopping on validation loss (patience 5, best weights restored). WD = weight decay $10^{-2}$. \textsuperscript{a}The code cell says 12 epochs but the stored output shows 2/2 epochs; we report what was executed. \textsuperscript{b}30 epochs in the earlier run (Fig.~\ref{fig:rnn}); the notebook's current output is 2 epochs.}
+\end{tabular}
+\end{table}
+
+\subsection{Late fusion}
+The fusion notebook averages the class-probability vectors of the two modalities, $\hat y=\arg\max\,[0.5\,p_{\text{CNN}}(x)+0.5\,p_{\text{GRU}}(c)]$, where $p_{\text{GRU}}$ is the softmax over the first ten logits. It uses Axel's CNN (\texttt{custom\_cnn.py}, \texttt{best\_model.pt}).
+
+%=====================================================================
+\section{Experimental Results}
+
+\subsection{Quantitative comparison}
+Table~\ref{tab:main} gathers every number the notebooks recorded on the test set. Cells marked \nr\ were not computed in the corresponding notebook. For a balanced test set, macro-recall equals accuracy, so it is filled in for Juan Diego and Axel (Axel's accuracy is the mean of his per-class recalls); macro-precision and F1 cannot be recovered from the printed outputs.
+
+\begin{table*}[t]
+\caption{Test-set comparison (10\,000 images). Training time is wall-clock as recorded in each notebook.}
+\label{tab:main}
+\centering\footnotesize
+\begin{tabular}{@{}llccccrr@{}}
+\toprule
+Member & Model & Accuracy & Precision & Recall & F1 & Parameters & Train time\\
+\midrule
+\multirow{2}{*}{Emilio} & LeNet baseline & 0.8874 & 0.8867 & 0.8874 & 0.8853 & 8\,490 & 86.6 s (30 ep.)\\
+ & \textbf{Custom CNN} & \textbf{0.9090} & 0.9081 & 0.9090 & 0.9077 & 184\,970 & 192.4 s (18 ep.)\\
+\midrule
+\multirow{2}{*}{Juan Diego} & LeNet-5 & 0.8891 & \nr & 0.8891 & \nr & 61\,708 & \nr\ (9 ep.)\\
+ & \textbf{Custom CNN} & \textbf{0.9175} & \nr & 0.9175 & \nr & 355\,692 & \nr\ (9 ep.)\\
+\midrule
+\multirow{2}{*}{Axel} & LeNet-5 & 0.8560 & \nr & 0.8560 & \nr & 61\,706 & $\approx$175 s (2 ep.)\textsuperscript{c}\\
+ & \textbf{Custom CNN} & \textbf{0.8940} & \nr & 0.8940 & \nr & 156\,970 & $\approx$186 s (2 ep.)\textsuperscript{c}\\
+\midrule
+Team & GRU on captions (2 ep.) & 0.6463 & \nr & \nr & 0.6119 & 168\,410 & \nr\\
+\midrule
+\multicolumn{8}{@{}l}{\emph{Fusion notebook (invalid, see Section~\ref{sec:fusion}):}}\\
+Team & CNN (Axel, raw 0--255 input) & 0.1692 & \nr & \nr & 0.0985 & 156\,970 & \nr\\
+Team & Late fusion & 0.1730 & \nr & \nr & 0.1045 & --- & ---\\
+\bottomrule
+\multicolumn{8}{@{}p{0.97\textwidth}@{}}{\scriptsize \textsuperscript{c}From the progress bars, including a validation pass and a training-accuracy pass after every epoch, so not comparable to Emilio's pure \texttt{fit} time. Juan Diego's test loss: 0.2529 (custom), 0.3072 (LeNet-5). F1 is macro-averaged.}
+\end{tabular}
+\end{table*}
+
+Across the three members the custom CNN improves over its own baseline by +2.2 (Emilio), +2.8 (Juan Diego) and +3.8 points (Axel), at the cost of 2.5--22$\times$ more parameters. Juan Diego's network is the most accurate; Emilio's reaches 90.9\,\% with about half of Juan Diego's parameters; Axel's is the smallest custom network (157k parameters, thanks to global average pooling instead of a large flatten layer) but was trained for only two epochs and was still improving (Fig.~\ref{fig:curves}).
+
+\subsection{Learning curves}
+\begin{figure*}[t]
+\centering
+\begin{minipage}[t]{0.44\textwidth}\centering
+\includegraphics[width=\textwidth]{nb_em_c16_0.png}\\\scriptsize (a) Emilio: LeNet baseline (top), custom CNN (bottom)
+\end{minipage}\hfill
+\begin{minipage}[t]{0.52\textwidth}\centering
+\includegraphics[width=\textwidth]{nb_jd_c16_0.png}\\[0.5mm]
+\includegraphics[width=\textwidth]{nb_ax_c12_0.png}\\[0.5mm]
+\includegraphics[width=\textwidth]{nb_ax_c14_0.png}\\\scriptsize (b) Juan Diego custom and LeNet-5 (top); Axel custom (middle); Axel LeNet-5 (bottom)
+\end{minipage}
+\caption{Training vs.\ validation loss and accuracy of the CNNs. Juan Diego's loss axis is fixed to $[0,10]$ in the notebook, which flattens the curves; numeric values are in Section~\ref{sec:disc}.}
+\label{fig:curves}
+\end{figure*}
+
+\subsection{Confusion matrices}
+Fig.~\ref{fig:cm} shows the normalised confusion matrices (rows sum to 1). The red boxes in Emilio's and Juan Diego's plots mark the four upper-body classes. Footwear, trousers and bags are recognised at more than 91\,\% by every custom network; the errors concentrate in a $4{\times}4$ block.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.49\textwidth]{nb_em_c21_0.png}\hfill
+\includegraphics[width=0.49\textwidth]{nb_jd_c18_0.png}\\[2mm]
+\includegraphics[width=0.36\textwidth]{nb_ax_c11_0.png}\hspace{4mm}
+\includegraphics[width=0.36\textwidth]{nb_ax_c13_0.png}
+\caption{Normalised confusion matrices on the test set. Top: Emilio (LeNet and custom) and Juan Diego (custom and LeNet-5). Bottom: Axel (custom, LeNet-5).}
+\label{fig:cm}
+\end{figure*}
+
+Table~\ref{tab:shirt} summarises the Shirt-related errors of the custom networks.
+
+\begin{table}[t]
+\caption{Shirt-related errors of the custom CNNs (\% of true class).}
+\label{tab:shirt}
+\centering\footnotesize
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & Emilio & Juan Diego & Axel\\
+\midrule
+Shirt recall & 67.7 & \nr & 50.0\\
+Shirt $\to$ T-shirt/top & 11.2 & 6.1 & 25.0\\
+Shirt $\to$ Coat & 8.3 & 5.4 & 13.0\\
+Shirt $\to$ Pullover & 7.3 & \nr & 7.1\\
+T-shirt/top $\to$ Shirt & \nr & 15.0 & 1.9\\
+Coat $\to$ Shirt & \nr & 6.5 & 3.1\\
+Pullover $\to$ Shirt & \nr & 6.4 & 2.5\\
+Shirt F1 & 0.740 & \nr & \nr\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Visual interpretation}
+The notebooks do not implement gradient-weighted class activation maps (Grad-CAM~\cite{selvaraju2017}); the available interpretations are learned filters, intermediate feature maps and, for Emilio, the block-2 \emph{mean activation map} overlaid on the image (Fig.~\ref{fig:interp}). We use these as the visual evidence and state clearly that they are not class-specific saliency maps: they show where the last convolutional block responds, not which regions drive a particular class score.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.9\textwidth]{nb_em_c27_0.png}\\[2mm]
+\includegraphics[width=0.60\textwidth]{nb_em_c23_0.png}\hfill
+\includegraphics[width=0.36\textwidth]{nb_em_c25_0.png}
+\caption{Top: Emilio's block-2 mean activation overlays (first four columns correct; last four errors). Bottom: upper-body garments misclassified by Emilio's CNN, and his 32 learned $5{\times}5$ first-layer filters.}
+\label{fig:interp}
+\end{figure*}
+
+In Emilio's maps the activation concentrates on the garment outline (shoulders, sleeve edges, neckline, hem) and the flat interior contributes little; first-layer filters behave as edge/orientation detectors. Correct and incorrect examples show the same outline-driven pattern, which is consistent with the failure analysis below: when two classes share a silhouette, an outline-driven network cannot separate them.
+
+\subsection{Recurrent model}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{epoch30_unclassed.png}\\[1mm]
+\includegraphics[width=\columnwidth]{epoch30_classed.png}
+\caption{GRU training curves over 30 epochs. Top: captions without the class name (validation plateaus near 67\,\%). Bottom: captions with the class name (about 100\,\% by epoch 2: label leakage).}
+\label{fig:rnn}
+\end{figure}
+
+Without the class name, the 30-epoch run reaches 77.6\,\% training but only 66.3\,\% validation accuracy (best validation accuracy 67.3\,\% at epoch 15, best validation loss 0.7095 at epoch 9); the 2-epoch model stored in the final notebook has 65.2\,\% validation and 64.6\,\% test accuracy (macro-F1 0.612). With the class name in the caption the network reaches $\approx$100\,\% by epoch 2 (Fig.~\ref{fig:rnn}), which only shows that the label can be read from the text.
+
+%=====================================================================
+\section{Discussion and Knowledge Synthesis}\label{sec:disc}
+
+\subsection{Bias--variance behaviour}
+\begin{itemize}
+\item \textbf{Emilio's LeNet} is a high-bias model: at epoch 30 training and validation loss are still falling together (0.228 vs.\ 0.291) and the best epoch is the last. \textbf{Emilio's custom CNN} moves to a higher-variance regime: validation loss is minimal at epoch 13 (0.261) while training loss keeps falling to 0.18 and validation loss climbs back to $\approx$0.30; early stopping restored the epoch-13 weights.
+\item \textbf{Juan Diego's CNN} shows almost no gap after 9 epochs (train/val loss 0.288/0.225, accuracy 90.6\,\%/92.5\,\%). Validation is better than training because dropout (0.5, twice) is active only during training; the extra epochs in his curve up to 15 leave validation loss flat near 0.23, so the model is limited by capacity/information rather than by variance. His LeNet-5 shows a small gap (0.246 vs.\ 0.288).
+\item \textbf{Axel's CNN} was stopped after two epochs with training accuracy still rising (about 88\,\%$\to$90.6\,\%; validation 87.3\,\%$\to$89.7\,\%): it is under-trained (bias), and the 3 points it trails Juan Diego are most likely an epoch-budget effect rather than an architectural limit.
+\item \textbf{The GRU} overfits the captions: training accuracy rises from 69\,\% to 78\,\% between epochs 5 and 30 while validation accuracy stays at 67\,\% and validation loss grows from 0.71 to 0.82. The plateau at $\approx$67\,\% is an \emph{information} limit of the synthetic captions (they describe tone, view and sleeve length, not category), not a capacity limit.
+\end{itemize}
+
+\subsection{Overfitting mitigation}
+Batch normalisation~\cite{ioffe2015} made training fast and stable (Emilio: 89\,\% validation accuracy at epoch 3). Dropout~\cite{srivastava2014} (0.2--0.5), L2 (Emilio, $10^{-4}$) and decoupled weight decay (Axel, AdamW~\cite{loshchilov2019} $10^{-2}$) delayed overfitting. Early stopping (Emilio) limited the damage once validation loss turned upward; Juan Diego and Axel instead fixed the epoch budget (9 and 2) or kept the best-validation checkpoint (Axel). Axel's global average pooling removes the large flatten--dense block that holds most parameters in the other designs. None of the members used data augmentation, which is the natural next step.
+
+\subsection{Failure modes: Shirt vs.\ T-shirt/top}
+Every network fails on the same block (Fig.~\ref{fig:cm}, Table~\ref{tab:shirt}). At 28$\times$28 pixels the cues that define a shirt (collar, buttons, fabric) are a few faint pixels, while the silhouette is shared with T-shirts (short sleeves), Pullovers and Coats (long sleeves); the activation maps confirm the networks rely on that silhouette. The error \emph{direction} differs by design: Axel's and Emilio's networks under-predict Shirt (recall 50 and 68\,\%, mostly sent to T-shirt/top), whereas Juan Diego's over-predicts it (15\,\% of T-shirts become Shirt). Coat$\leftrightarrow$Pullover confusion remains at 4--6\,\% for all models.
+
+\subsection{Can text resolve visual ambiguity?}\label{sec:fusion}
+\textbf{Evidence from the captions.} Counting words in the class-name-free captions of the four upper-body classes shows that the descriptors encode precisely the attribute the images lack:
+\begin{center}\footnotesize
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\% of captions containing & T-shirt & Shirt & Pullover & Coat\\
+\midrule
+``short-sleeved'' & 39.7 & 11.2 & 0.0 & 0.0\\
+``long-sleeved'' & 0.0 & 26.4 & 40.7 & 41.1\\
+``sleeveless'' & 9.6 & 7.1 & 0.0 & 0.0\\
+\bottomrule
+\end{tabular}
+\end{center}
+Sleeve-length words split the four classes into two groups and, within each group, are far from uniform (e.g.\ ``long-sleeved'' never describes a T-shirt, ``short-sleeved'' never a Pullover or Coat). They are complementary to what a silhouette-based CNN confuses, but they are also incomplete: they appear in only 40\,\% of captions of a class, so text alone cannot exceed what the GRU achieves (64.6\,\%).
+
+\textbf{Fusion outcome.} The fusion notebook reports CNN 0.169, GRU 0.646 and fusion 0.173 accuracy. The CNN number is far below the 0.894 obtained when the same checkpoint is evaluated in its own notebook, which indicates a pipeline error, not a model property. The cause is visible in the code: Axel's CNN is trained on images scaled to $[0,1]$ and normalised with mean 0.286 and standard deviation 0.353, while the fusion notebook feeds \texttt{FashionMNIST.data.float()}, i.e.\ raw 0--255 values without normalisation. The fused score is then dominated by an out-of-distribution CNN. Consequently \textbf{this report makes no claim about the accuracy gain of fusion}; the evidence we can support is the caption statistics above and the complementary error profile (a text model that is wrong on 35\,\% of images but knows sleeve length, versus a CNN that is wrong mostly on sleeve-ambiguous classes). Fixing the fusion requires applying the same \texttt{Normalize} to the test images (and, optionally, tuning the 0.5/0.5 weight on the validation set).
+
+\subsection{Threats to validity}
+(i) Members use different splits, optimisers and budgets, so the CNN ranking mixes architecture and training effects. (ii) Single run and single seed per model; no confidence intervals (differences below $\approx$1 point should not be over-interpreted). (iii) Training times are measured differently. (iv) The captions are synthetic and weakly informative; the class-name variant leaks the label.
+
+%=====================================================================
+\section{Conclusions and Individual Contributions}
+Custom CNNs beat their LeNet baselines by 2--4 points of test accuracy (best: Juan Diego, 91.75\,\%). All of them share one bottleneck, Shirt vs.\ T-shirt/top/Coat/Pullover, caused by near-identical silhouettes at 28$\times$28 resolution. A GRU on class-name-free captions reaches 64.6\,\% and its vocabulary contains the attribute (sleeve length) that distinguishes the confused classes, but the late-fusion result in the notebook is invalid because of an input-normalisation mismatch, so the benefit of fusion remains to be measured after a one-line fix. Future work: correct fusion and tune its weight, add Grad-CAM, train all CNNs with one split and budget, and add augmentation.
+
+\textbf{Individual contributions} (from the notebooks and repository history):
+\begin{itemize}
+\item \textbf{Juan Diego Rodr\'iguez Espinoza} -- PyTorch six-convolution CNN with input/feature BatchNorm and two dropout layers (355\,692 parameters; 91.75\,\% test), LeNet-5 transfer/benchmark comparison, confusion matrices with upper-body analysis, feature-map visualisation, model export.
+\item \textbf{Emilio Estrada P\'erez} -- Keras CNN (Conv--BN--ReLU--Pool $\times2$, dense L2 + dropout; 184\,970 parameters; 90.90\,\% test), class-LeNet baseline under identical hyper-parameters, early stopping, per-class F1, filters, feature maps and activation overlays, export of weights, test probabilities and the comparison CSV.
+\item \textbf{Axel Yael Rodr\'iguez Romero} -- PyTorch ConvBlock CNN with global average pooling (156\,970 parameters; 89.40\,\% test), LeNet-5 baseline, per-class recall analysis, feature maps, and the first late-fusion implementation (\texttt{custom\_cnn.py}, fusion cell).
+\item \textbf{Team} -- GRU text classifier and caption pipeline (vocabulary, padding, training/analysis), the two caption datasets, and the integration notebook.
+\end{itemize}
+
+\begin{thebibliography}{9}
+\bibitem{xiao2017} H.~Xiao, K.~Rasul, R.~Vollgraf, ``Fashion-MNIST: a novel image dataset for benchmarking machine learning algorithms,'' arXiv:1708.07747, 2017.
+\bibitem{lecun1998} Y.~LeCun, L.~Bottou, Y.~Bengio, P.~Haffner, ``Gradient-based learning applied to document recognition,'' \emph{Proc.\ IEEE}, vol.~86, no.~11, 1998.
+\bibitem{ioffe2015} S.~Ioffe, C.~Szegedy, ``Batch normalization: accelerating deep network training by reducing internal covariate shift,'' \emph{ICML}, 2015.
+\bibitem{srivastava2014} N.~Srivastava \emph{et al.}, ``Dropout: a simple way to prevent neural networks from overfitting,'' \emph{JMLR}, vol.~15, 2014.
+\bibitem{kingma2015} D.~Kingma, J.~Ba, ``Adam: a method for stochastic optimization,'' \emph{ICLR}, 2015.
+\bibitem{loshchilov2019} I.~Loshchilov, F.~Hutter, ``Decoupled weight decay regularization,'' \emph{ICLR}, 2019.
+\bibitem{cho2014} K.~Cho \emph{et al.}, ``Learning phrase representations using RNN encoder--decoder for statistical machine translation,'' \emph{EMNLP}, 2014.
+\bibitem{selvaraju2017} R.~Selvaraju \emph{et al.}, ``Grad-CAM: visual explanations from deep networks via gradient-based localization,'' \emph{ICCV}, 2017.
+\end{thebibliography}
+
+\end{document}
